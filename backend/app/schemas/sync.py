@@ -1,0 +1,63 @@
+"""Synchronization schemas."""
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.models import Difficulty, SyncStatus
+
+
+class SyncRequest(BaseModel):
+    problem_number: int = Field(alias="problemNumber", ge=1)
+    title: str = Field(min_length=1, max_length=512)
+    difficulty: Difficulty
+    language: str = Field(min_length=1, max_length=64)
+    runtime: str | None = None
+    memory: str | None = None
+    submission_time: datetime = Field(alias="submissionTime")
+    url: str = Field(min_length=1, max_length=1024)
+    source_code: str = Field(alias="sourceCode", min_length=1)
+    tags: list[str] = Field(default_factory=list)
+    repository_id: str = Field(alias="repositoryId")
+    repository_branch: str = Field(alias="repositoryBranch", default="main")
+    extension_version: str | None = Field(default=None, alias="extensionVersion")
+    client_version: str | None = Field(default=None, alias="clientVersion")
+
+    model_config = {"populate_by_name": True}
+
+    @field_validator("source_code")
+    @classmethod
+    def validate_source_code(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Source code cannot be empty")
+        return value
+
+
+class SyncResponse(BaseModel):
+    success: bool
+    result_type: str = Field(alias="resultType")
+    commit_sha: str | None = Field(default=None, alias="commitSha")
+    commit_url: str | None = Field(default=None, alias="commitUrl")
+    execution_time: float = Field(alias="executionTime")
+    error_message: str | None = Field(default=None, alias="errorMessage")
+
+    model_config = {"populate_by_name": True}
+
+
+class SyncHistoryResponse(BaseModel):
+    id: str
+    problem_number: int = Field(alias="problemNumber")
+    problem_title: str = Field(alias="problemTitle")
+    difficulty: Difficulty
+    language: str
+    runtime: str | None = None
+    memory: str | None = None
+    commit_sha: str | None = Field(default=None, alias="commitSha")
+    status: SyncStatus
+    result_type: str | None = Field(default=None, alias="resultType")
+    created_at: datetime = Field(alias="createdAt")
+    completed_at: datetime | None = Field(default=None, alias="completedAt")
+    error_message: str | None = Field(default=None, alias="errorMessage")
+    repository_id: str = Field(alias="repositoryId")
+
+    model_config = {"populate_by_name": True, "from_attributes": True}

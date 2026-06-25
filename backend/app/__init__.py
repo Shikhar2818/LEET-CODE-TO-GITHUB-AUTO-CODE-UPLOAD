@@ -1,0 +1,1 @@
+"""LeetSync backend application package."""

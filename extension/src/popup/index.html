@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LeetSync</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        width: 320px;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: #0f172a;
+        color: #f1f5f9;
+        padding: 16px;
+      }
+      h1 { font-size: 18px; margin-bottom: 4px; }
+      .subtitle { font-size: 12px; color: #94a3b8; margin-bottom: 16px; }
+      .status { padding: 8px 12px; border-radius: 6px; font-size: 13px; margin-bottom: 12px; }
+      .status.connected { background: #14532d; color: #86efac; }
+      .status.disconnected { background: #450a0a; color: #fca5a5; }
+      button {
+        width: 100%;
+        padding: 10px;
+        border: none;
+        border-radius: 6px;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        margin-bottom: 8px;
+      }
+      .primary { background: #3b82f6; color: white; }
+      .primary:hover { background: #2563eb; }
+      .secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+      .info { font-size: 12px; color: #94a3b8; margin-top: 8px; }
+      .pending {
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 6px;
+        padding: 12px;
+        margin-bottom: 12px;
+      }
+      .pending h3 { font-size: 14px; margin-bottom: 4px; }
+    </style>
+  </head>
+  <body>
+    <h1>LeetSync</h1>
+    <p class="subtitle">LeetCode → GitHub sync</p>
+    <div id="status" class="status disconnected">Checking...</div>
+    <div id="pending" style="display:none" class="pending">
+      <h3 id="pending-title"></h3>
+      <p class="info" id="pending-info"></p>
+      <button class="primary" id="commit-btn">Commit to GitHub</button>
+      <button class="secondary" id="dismiss-btn">Dismiss</button>
+    </div>
+    <button class="primary" id="connect-btn" style="display:none">Connect Account</button>
+    <button class="secondary" id="retry-btn" style="display:none">Retry Queue (<span id="queue-count">0</span>)</button>
+    <p class="info" id="repo-info"></p>
+    <script type="module" src="./popup.ts"></script>
+  </body>
+</html>
