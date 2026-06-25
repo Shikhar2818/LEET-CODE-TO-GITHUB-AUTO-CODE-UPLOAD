@@ -29,8 +29,14 @@ def get_encryptor(settings: Annotated[Settings, Depends(get_settings)]) -> Token
     return TokenEncryptor(settings.encryption_key)
 
 
+_github_service_instance: GitHubService | None = None
+
+
 def get_github_service(settings: Annotated[Settings, Depends(get_settings)]) -> GitHubService:
-    return GitHubService(settings)
+    global _github_service_instance
+    if _github_service_instance is None:
+        _github_service_instance = GitHubService(settings)
+    return _github_service_instance
 
 
 def get_readme_service() -> ReadmeService:
