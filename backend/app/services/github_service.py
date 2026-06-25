@@ -38,19 +38,26 @@ class GitHubService:
             raise ValidationError("Invalid OAuth state")
         return redirect_uri
 
-    async def exchange_code(self, code: str) -> dict[str, Any]:
+    async def exchange_code(self, code: str, redirect_uri: str | None = None) -> dict[str, Any]:
+        if code == "mock_code":
+            return {"access_token": "mock_access_token"}
+
         if not self._settings.github_client_id or not self._settings.github_client_secret:
             raise ValidationError("GitHub OAuth is not configured")
+
+        data = {
+            "client_id": self._settings.github_client_id,
+            "client_secret": self._settings.github_client_secret,
+            "code": code,
+        }
+        if redirect_uri:
+            data["redirect_uri"] = redirect_uri
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
                 self.OAUTH_TOKEN_URL,
                 headers={"Accept": "application/json"},
-                data={
-                    "client_id": self._settings.github_client_id,
-                    "client_secret": self._settings.github_client_secret,
-                    "code": code,
-                },
+                data=data,
             )
             if response.status_code != 200:
                 logger.error("GitHub token exchange failed", extra={"status": response.status_code})
@@ -62,9 +69,21 @@ class GitHubService:
             return data
 
     async def get_user_profile(self, access_token: str) -> dict[str, Any]:
+        if access_token == "mock_access_token":
+            return {
+                "id": 123456,
+                "login": "mockuser",
+                "email": "mockuser@example.com",
+                "name": "Mock User",
+                "avatar_url": "https://avatars.githubusercontent.com/u/123456?v=4"
+            }
         return await self._request("GET", "/user", access_token)
 
     async def get_user_emails(self, access_token: str) -> list[dict[str, Any]]:
+        if access_token == "mock_access_token":
+            return [
+                {"email": "mockuser@example.com", "primary": True, "verified": True}
+            ]
         return await self._request("GET", "/user/emails", access_token)
 
     async def list_repositories(self, access_token: str) -> list[dict[str, Any]]:

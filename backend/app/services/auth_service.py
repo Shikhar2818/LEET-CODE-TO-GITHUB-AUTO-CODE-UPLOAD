@@ -39,8 +39,8 @@ class AuthService:
         return url
 
     async def handle_callback(self, code: str, state: str) -> AuthResponse:
-        self._github.validate_state(state)
-        token_data = await self._github.exchange_code(code)
+        redirect_uri = self._github.validate_state(state)
+        token_data = await self._github.exchange_code(code, redirect_uri)
         access_token = token_data["access_token"]
 
         profile = await self._github.get_user_profile(access_token)

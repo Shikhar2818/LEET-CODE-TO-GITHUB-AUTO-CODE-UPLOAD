@@ -61,6 +61,6 @@ async def test_github_callback_success(client, monkeypatch):
     assert data["user"]["avatarUrl"] == "https://avatar.url/testuser"
 
     # Verify that the mocked methods were called with the correct parameters
-    mock_exchange.assert_called_once_with("mock_code")
+    mock_exchange.assert_called_once_with("mock_code", "http://localhost:5173/auth/callback")
     mock_profile.assert_called_once_with("mock_github_token")
     mock_emails.assert_called_once_with("mock_github_token")
