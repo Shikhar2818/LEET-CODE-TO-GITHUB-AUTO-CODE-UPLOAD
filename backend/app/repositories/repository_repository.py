@@ -53,15 +53,18 @@ class RepositoryRepository:
         return list(result.scalars().all())
 
     async def create(self, repository: Repository) -> Repository:
-        await self._session.execute(
-            update(Repository)
-            .where(Repository.user_id == repository.user_id)
-            .values(is_active=False)
-        )
+        await self.deactivate_all_for_user(repository.user_id)
         repository.is_active = True
         self._session.add(repository)
         await self._session.flush()
         return repository
+
+    async def deactivate_all_for_user(self, user_id: str) -> None:
+        await self._session.execute(
+            update(Repository)
+            .where(Repository.user_id == user_id)
+            .values(is_active=False)
+        )
 
     async def update(self, repository: Repository) -> Repository:
         repository.updated_at = datetime.now(timezone.utc)

@@ -142,7 +142,7 @@ export async function apiRequest<T>(
             const retryResponse = await fetch(`${API_BASE}${path}`, { ...options, headers });
             if (!retryResponse.ok) {
               const body = await retryResponse.json().catch(() => ({}));
-              throw new Error(body.message ?? `API error ${retryResponse.status}`);
+              throw new ApiRequestError(formatApiError(body, retryResponse.status), retryResponse.status);
             }
             if (retryResponse.status === 204) return undefined as T;
             return retryResponse.json() as Promise<T>;
@@ -159,7 +159,7 @@ export async function apiRequest<T>(
 
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.message ?? `API error ${response.status}`);
+    throw new ApiRequestError(formatApiError(body as Record<string, unknown>, response.status), response.status);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
@@ -167,4 +167,30 @@ export async function apiRequest<T>(
 
 export function generateId(): string {
   return crypto.randomUUID();
+}
+
+export class ApiRequestError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = status;
+  }
+}
+
+function formatApiError(body: Record<string, unknown>, status: number): string {
+  const details = body.details as
+    | { errors?: Array<{ loc?: (string | number)[]; msg?: string }> }
+    | undefined;
+  if (details?.errors?.length) {
+    const summary = details.errors
+      .map((e) => {
+        const field = (e.loc ?? []).slice(1).join(".") || "field";
+        return `${field}: ${e.msg ?? "invalid"}`;
+      })
+      .join("; ");
+    return `Request validation failed (${summary})`;
+  }
+  return (body.message as string) ?? `API error ${status}`;
 }

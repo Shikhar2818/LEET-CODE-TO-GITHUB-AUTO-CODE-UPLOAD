@@ -12,7 +12,7 @@ from app.services.auth_service import AuthService
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
 
-@router.get("", response_model=AnalyticsResponse)
+@router.get("", response_model=AnalyticsResponse, response_model_by_alias=True)
 async def get_analytics(
     service: Annotated[AnalyticsService, Depends(get_analytics_service)],
     user_id: Annotated[str, Depends(get_current_user_id)],

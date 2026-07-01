@@ -138,6 +138,9 @@ async def test_e2e_leetcode_detection_popup_commit_dashboard(client, monkeypatch
 
     analytics_resp = await client.get("/api/v1/analytics", headers={"Authorization": f"Bearer {access_token}"})
     assert analytics_resp.status_code == 200
+    analytics = analytics_resp.json()
+    assert analytics.get("totalSolved", analytics.get("total_solved")) == 1
+    assert analytics.get("easySolved", analytics.get("easy_solved")) == 1
 
     history_resp = await client.get(
         "/api/v1/sync/history",

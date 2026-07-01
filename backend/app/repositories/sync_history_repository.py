@@ -44,6 +44,18 @@ class SyncHistoryRepository:
         total = (await self._session.execute(count_query)).scalar_one()
         return items, total
 
+    async def list_successful_for_analytics(self, user_id: str) -> list[SyncHistory]:
+        result = await self._session.execute(
+            select(SyncHistory)
+            .where(
+                SyncHistory.user_id == user_id,
+                SyncHistory.status == SyncStatus.COMPLETED,
+                SyncHistory.result_type.in_(["Success", "Updated"]),
+            )
+            .order_by(SyncHistory.completed_at.asc(), SyncHistory.created_at.asc())
+        )
+        return list(result.scalars().all())
+
     async def find_completed(
         self,
         user_id: str,

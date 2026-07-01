@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         description="LeetSync backend API",
         lifespan=lifespan,
+        separate_input_output_schemas=True,
     )
 
     app.add_middleware(

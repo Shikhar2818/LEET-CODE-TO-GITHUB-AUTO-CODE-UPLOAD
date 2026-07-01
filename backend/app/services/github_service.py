@@ -86,10 +86,10 @@ class GitHubService:
             ]
         return await self._request("GET", "/user/emails", access_token)
 
-    async def list_repositories(self, access_token: str) -> list[dict[str, Any]]:
+    async def list_repositories(self, access_token: str, *, max_pages: int = 2) -> list[dict[str, Any]]:
         repos: list[dict[str, Any]] = []
         page = 1
-        while page <= 5:
+        while page <= max_pages:
             batch = await self._request(
                 "GET",
                 "/user/repos",

@@ -102,17 +102,6 @@ export function extractSubmission(): Submission | null {
 }
 
 function extractSubmissionTime(): string {
-  const text = document.body.innerText;
-  const isoMatch = text.match(
-    /\b(20\d{2}-\d{2}-\d{2}T[\d:.]+Z?)\b/,
-  );
-  if (isoMatch) return isoMatch[1];
-
-  const dateMatch = text.match(
-    /Submitted[^\n]*?(\w{3}\s+\d{1,2},?\s+\d{4}|\d{1,2}\/\d{1,2}\/\d{4})/i,
-  );
-  if (dateMatch) return dateMatch[1];
-
   return new Date().toISOString();
 }
 
@@ -131,8 +120,21 @@ function extractProblemNumber(): number {
 }
 
 function extractLanguage(): string {
-  const langEl = document.querySelector('[class*="lang"], [data-lang]');
-  if (langEl?.textContent) return langEl.textContent.trim();
+  const selectors = [
+    '[data-cy="lang-select"]',
+    '[class*="LanguageTag"]',
+    '[class*="language-tag"]',
+    'button[aria-label*="Language"]',
+  ];
+
+  for (const selector of selectors) {
+    const el = document.querySelector(selector);
+    const text = el?.textContent?.trim();
+    if (text) return normalizeLanguage(text);
+  }
+
+  const langEl = document.querySelector("[data-lang]");
+  if (langEl?.textContent) return normalizeLanguage(langEl.textContent.trim());
 
   const codeBlocks = document.querySelectorAll("code");
   for (const block of Array.from(codeBlocks)) {
@@ -141,6 +143,19 @@ function extractLanguage(): string {
     if (langMatch) return capitalizeLanguage(langMatch[1]);
   }
   return "Python";
+}
+
+function normalizeLanguage(raw: string): string {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "Python";
+  const lower = cleaned.toLowerCase();
+  if (lower.includes("python")) return "Python";
+  if (lower.includes("java") && !lower.includes("javascript")) return "Java";
+  if (lower.includes("javascript")) return "JavaScript";
+  if (lower.includes("typescript")) return "TypeScript";
+  if (lower.includes("c++") || lower === "cpp") return "C++";
+  if (lower.includes("golang") || lower === "go") return "Go";
+  return cleaned.slice(0, 64);
 }
 
 function capitalizeLanguage(lang: string): string {
@@ -171,24 +186,98 @@ function extractStats(): { runtime: string; memory: string } {
 }
 
 function extractSourceCode(): string {
-  const codeEl =
-    document.querySelector(".view-lines") ??
-    document.querySelector('[class*="CodeMirror"]') ??
-    document.querySelector("pre code") ??
-    document.querySelector("code");
+  const candidates: string[] = [];
 
-  if (codeEl) {
-    return codeEl.textContent?.trim() ?? "";
+  const fromMonacoApi = extractFromMonacoApi();
+  if (fromMonacoApi) candidates.push(fromMonacoApi);
+
+  const fromMonacoLines = extractFromMonacoViewLines();
+  if (fromMonacoLines) candidates.push(fromMonacoLines);
+
+  const fromCodeMirror = extractFromCodeMirror();
+  if (fromCodeMirror) candidates.push(fromCodeMirror);
+
+  const preCode = document.querySelector("pre code");
+  if (preCode?.textContent) {
+    candidates.push(normalizeExtractedCode(preCode.textContent));
+  }
+
+  if (candidates.length > 0) {
+    return candidates.sort((a, b) => b.length - a.length)[0];
+  }
+
+  const codeEl = document.querySelector("code");
+  if (codeEl?.textContent) {
+    return normalizeExtractedCode(codeEl.textContent);
   }
 
   const scripts = document.querySelectorAll("script");
   for (const script of Array.from(scripts)) {
     const content = script.textContent ?? "";
     if (content.includes("class Solution") || content.includes("def ")) {
-      return content.trim();
+      return normalizeExtractedCode(content);
     }
   }
   return "";
+}
+
+function extractFromMonacoApi(): string | null {
+  try {
+    const monaco = (window as Window & { monaco?: { editor?: { getEditors?: () => Array<{ getValue: () => string }> } } }).monaco;
+    const editors = monaco?.editor?.getEditors?.();
+    if (!editors?.length) return null;
+
+    let best = "";
+    for (const editor of editors) {
+      const value = editor.getValue()?.trim();
+      if (value && value.length > best.length) {
+        best = normalizeExtractedCode(value);
+      }
+    }
+    return best || null;
+  } catch {
+    return null;
+  }
+}
+
+function extractFromMonacoViewLines(): string | null {
+  const editors = document.querySelectorAll(".monaco-editor");
+  let best = "";
+
+  for (const editor of Array.from(editors)) {
+    const lineElements = editor.querySelectorAll(".view-lines .view-line");
+    if (lineElements.length === 0) continue;
+
+    const lines = Array.from(lineElements).map((line) => extractMonacoLineText(line as HTMLElement));
+    const code = normalizeExtractedCode(lines.join("\n"));
+    if (code.length > best.length) best = code;
+  }
+
+  if (best) return best;
+
+  const fallbackLines = document.querySelectorAll(".view-lines .view-line");
+  if (fallbackLines.length === 0) return null;
+
+  const lines = Array.from(fallbackLines).map((line) => extractMonacoLineText(line as HTMLElement));
+  const code = normalizeExtractedCode(lines.join("\n"));
+  return code || null;
+}
+
+function extractMonacoLineText(lineEl: HTMLElement): string {
+  // Monaco renders each token in nested spans; textContent per line keeps indentation.
+  return (lineEl.textContent ?? "").replace(/\u00a0/g, " ").replace(/\u200b/g, "");
+}
+
+function extractFromCodeMirror(): string | null {
+  const codeMirrorEl = document.querySelector(".CodeMirror") as HTMLElement & {
+    CodeMirror?: { getValue: () => string };
+  };
+  const value = codeMirrorEl?.CodeMirror?.getValue()?.trim();
+  return value ? normalizeExtractedCode(value) : null;
+}
+
+function normalizeExtractedCode(raw: string): string {
+  return raw.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ").replace(/\u200b/g, "").trimEnd();
 }
 
 function extractTags(): string[] {

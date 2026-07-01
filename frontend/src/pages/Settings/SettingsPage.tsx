@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -7,7 +7,11 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/hooks/useAuth";
 import { useTheme } from "@/hooks/useTheme";
-import { api, type AppSettings, type GitHubRepo } from "@/services/api/client";
+import { api, type AppSettings, type GitHubRepo, type Repository } from "@/services/api/client";
+
+function repoKey(repo: { owner: string; name: string }): string {
+  return `${repo.owner}/${repo.name}`;
+}
 
 export default function SettingsPage() {
   const { accessToken, user } = useAuth();
@@ -16,6 +20,8 @@ export default function SettingsPage() {
 
   const [newRepoName, setNewRepoName] = useState("");
   const [createNew, setCreateNew] = useState(false);
+  const [repoSearch, setRepoSearch] = useState("");
+  const [selectingRepoKey, setSelectingRepoKey] = useState<string | null>(null);
 
   const { data: settings, isLoading: settingsLoading } = useQuery({
     queryKey: ["settings"],
@@ -23,10 +29,11 @@ export default function SettingsPage() {
     enabled: Boolean(accessToken),
   });
 
-  const { data: githubRepos } = useQuery({
+  const { data: githubRepos, isLoading: reposLoading } = useQuery({
     queryKey: ["github-repos"],
     queryFn: () => api.listRepositories(accessToken!),
     enabled: Boolean(accessToken),
+    staleTime: 5 * 60_000,
   });
 
   const { data: activeRepo } = useQuery({
@@ -34,6 +41,13 @@ export default function SettingsPage() {
     queryFn: () => api.getActiveRepository(accessToken!),
     enabled: Boolean(accessToken),
   });
+
+  const filteredRepos = useMemo(() => {
+    const list = githubRepos?.repositories ?? [];
+    const query = repoSearch.trim().toLowerCase();
+    if (!query) return list;
+    return list.filter((repo) => repoKey(repo).toLowerCase().includes(query));
+  }, [githubRepos?.repositories, repoSearch]);
 
   const updateSettings = useMutation({
     mutationFn: (body: Partial<AppSettings>) => api.updateSettings(accessToken!, body),
@@ -52,9 +66,37 @@ export default function SettingsPage() {
         createNew: isNew,
       });
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["active-repo"] });
+    onMutate: async (repo) => {
+      const key = createNew ? `${user?.username ?? ""}/${newRepoName}` : repoKey(repo as GitHubRepo);
+      setSelectingRepoKey(key);
+      await queryClient.cancelQueries({ queryKey: ["active-repo"] });
+      const previous = queryClient.getQueryData<Repository | null>(["active-repo"]);
+      if (!createNew) {
+        const selected = repo as GitHubRepo;
+        queryClient.setQueryData<Repository | null>(["active-repo"], {
+          id: previous?.id ?? "pending",
+          owner: selected.owner,
+          name: selected.name,
+          defaultBranch: selected.defaultBranch ?? "main",
+          repositoryLayout: settings?.repositoryLayout ?? "ProblemFolders",
+          isPrivate: selected.isPrivate ?? false,
+          isActive: true,
+        } as Repository);
+      }
+      return { previous };
+    },
+    onError: (_err, _repo, context) => {
+      if (context?.previous !== undefined) {
+        queryClient.setQueryData(["active-repo"], context.previous);
+      }
+    },
+    onSuccess: (linked) => {
+      queryClient.setQueryData(["active-repo"], linked);
       setNewRepoName("");
+    },
+    onSettled: () => {
+      setSelectingRepoKey(null);
+      queryClient.invalidateQueries({ queryKey: ["active-repo"] });
     },
   });
 
@@ -165,29 +207,54 @@ export default function SettingsPage() {
                 onClick={() => linkRepo.mutate({ name: newRepoName, owner: user?.username ?? "" })}
                 disabled={!newRepoName.trim() || linkRepo.isPending}
               >
-                Create
+                {linkRepo.isPending ? "Creating..." : "Create"}
               </Button>
             </div>
           ) : (
-            <div className="space-y-2 max-h-48 overflow-y-auto">
-              {githubRepos?.repositories.map((repo) => (
-                <div
-                  key={`${repo.owner}/${repo.name}`}
-                  className="flex items-center justify-between p-2 border rounded-md"
-                >
-                  <span className="font-mono text-sm">
-                    {repo.owner}/{repo.name}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant={activeRepo?.name === repo.name ? "default" : "outline"}
-                    onClick={() => linkRepo.mutate(repo)}
-                    disabled={linkRepo.isPending}
-                  >
-                    {activeRepo?.name === repo.name ? "Active" : "Select"}
-                  </Button>
+            <div className="space-y-3">
+              <Input
+                placeholder="Search repositories..."
+                value={repoSearch}
+                onChange={(e) => setRepoSearch(e.target.value)}
+              />
+              {reposLoading ? (
+                <div className="flex justify-center py-6">
+                  <div className="animate-spin h-6 w-6 border-4 border-primary border-t-transparent rounded-full" />
                 </div>
-              ))}
+              ) : (
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {filteredRepos.length === 0 ? (
+                    <p className="text-sm text-muted-foreground py-4 text-center">
+                      No repositories match your search.
+                    </p>
+                  ) : (
+                    filteredRepos.map((repo) => {
+                      const key = repoKey(repo);
+                      const isActive =
+                        activeRepo?.owner === repo.owner && activeRepo?.name === repo.name;
+                      const isSelecting = selectingRepoKey === key;
+
+                      return (
+                        <div
+                          key={key}
+                          className="flex items-center justify-between p-2 border rounded-md gap-2"
+                        >
+                          <span className="font-mono text-sm truncate">{key}</span>
+                          <Button
+                            size="sm"
+                            className="shrink-0 min-w-[88px]"
+                            variant={isActive ? "default" : "outline"}
+                            onClick={() => linkRepo.mutate(repo)}
+                            disabled={isActive || isSelecting}
+                          >
+                            {isSelecting ? "Selecting..." : isActive ? "Active" : "Select"}
+                          </Button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </div>
           )}
         </CardContent>

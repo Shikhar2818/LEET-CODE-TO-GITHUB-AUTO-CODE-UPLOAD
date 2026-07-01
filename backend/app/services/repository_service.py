@@ -60,6 +60,16 @@ class RepositoryService:
             if not request.name.strip():
                 raise ValidationError("Repository name cannot be empty")
 
+        existing = await self._repos.get_by_user_owner_name(user_id, owner, request.name)
+        if existing:
+            await self._repos.deactivate_all_for_user(user_id)
+            existing.is_active = True
+            existing.default_branch = request.default_branch
+            existing.repository_layout = request.repository_layout
+            existing.is_private = request.is_private
+            updated = await self._repos.update(existing)
+            return self._to_response(updated)
+
         repository = Repository(
             user_id=user_id,
             repository_owner=owner,

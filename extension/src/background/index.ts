@@ -3,6 +3,7 @@ import type { Submission } from "@leetsync/shared";
 import type { AuthPayload, ExtensionMessage, SyncResultPayload } from "../shared/messages";
 import {
   apiRequest,
+  ApiRequestError,
   generateId,
   storage,
   type QueuedSubmission,
@@ -55,6 +56,48 @@ async function fetchActiveRepository(token: string) {
   return repo;
 }
 
+type ResolvedRepository = {
+  id: string;
+  owner: string;
+  name: string;
+  defaultBranch: string;
+};
+
+async function resolveActiveRepository(
+  token: string,
+  hints?: { repositoryId?: string; repositoryBranch?: string },
+): Promise<ResolvedRepository | null> {
+  try {
+    const fetched = await fetchActiveRepository(token);
+    if (fetched?.id) {
+      return {
+        id: fetched.id,
+        owner: fetched.owner,
+        name: fetched.name,
+        defaultBranch: fetched.defaultBranch,
+      };
+    }
+  } catch (e) {
+    console.warn("[LeetSync] Failed to fetch active repository:", e);
+  }
+
+  const stored = await storage.getRepository();
+  if (stored?.id) {
+    return stored;
+  }
+
+  if (hints?.repositoryId) {
+    return {
+      id: hints.repositoryId,
+      owner: "",
+      name: "",
+      defaultBranch: hints.repositoryBranch ?? "main",
+    };
+  }
+
+  return null;
+}
+
 async function fetchSettings(token: string) {
   const settings = await apiRequest<{
     syncMode: string;
@@ -69,28 +112,25 @@ async function fetchSettings(token: string) {
 
 async function syncSubmission(
   submission: Submission,
-  options?: { commitMessage?: string },
+  options?: { commitMessage?: string; repositoryId?: string; repositoryBranch?: string },
 ): Promise<SyncResultPayload> {
   const auth = await storage.getAuth();
   if (!auth) {
     return { success: false, resultType: "Unauthorized", errorMessage: "Not logged in" };
   }
 
-  let repo = await storage.getRepository();
-  if (!repo) {
-    const fetched = await fetchActiveRepository(auth.accessToken);
-    if (!fetched) {
-      return {
-        success: false,
-        resultType: "Failed",
-        errorMessage: "No repository configured",
-      };
-    }
-    repo = {
-      id: fetched.id,
-      owner: fetched.owner,
-      name: fetched.name,
-      defaultBranch: fetched.defaultBranch,
+  const repo = await resolveActiveRepository(auth.accessToken, {
+    repositoryId: options?.repositoryId ?? (submission as Submission & { repositoryId?: string }).repositoryId,
+    repositoryBranch:
+      options?.repositoryBranch ??
+      (submission as Submission & { repositoryBranch?: string }).repositoryBranch,
+  });
+
+  if (!repo?.id) {
+    return {
+      success: false,
+      resultType: "Failed",
+      errorMessage: "No repository configured — link one in dashboard Settings",
     };
   }
 
@@ -98,13 +138,13 @@ async function syncSubmission(
     problemNumber: submission.problemNumber,
     title: submission.title,
     difficulty: submission.difficulty,
-    language: submission.language,
+    language: submission.language.slice(0, 64),
     runtime: submission.runtime,
     memory: submission.memory,
-    submissionTime: submission.submissionTime,
+    submissionTime: new Date().toISOString(),
     url: submission.url,
     sourceCode: submission.sourceCode,
-    tags: submission.tags,
+    tags: submission.tags ?? [],
     repositoryId: repo.id,
     repositoryBranch: repo.defaultBranch,
     commitMessage: options?.commitMessage ?? undefined,
@@ -128,16 +168,26 @@ async function syncSubmission(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Sync failed";
-    await storage.enqueue({
-      id: generateId(),
-      payload: payload as unknown as Record<string, unknown>,
-      createdAt: new Date().toISOString(),
-      retryCount: 0,
-    });
+    const isValidation = error instanceof ApiRequestError && error.status === 422;
+
+    if (!isValidation) {
+      await storage.enqueue({
+        id: generateId(),
+        payload: payload as unknown as Record<string, unknown>,
+        createdAt: new Date().toISOString(),
+        retryCount: 0,
+      });
+      return {
+        success: false,
+        resultType: "Failed",
+        errorMessage: `${message} — queued for retry`,
+      };
+    }
+
     return {
       success: false,
       resultType: "Failed",
-      errorMessage: `${message} — queued for retry`,
+      errorMessage: message,
     };
   }
 }
@@ -315,6 +365,8 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
       // Prevent duplicate sync requests from overwriting state.
       const result = await syncSubmission(pending as Submission, {
         commitMessage: pending.commitMessage,
+        repositoryId: (pending as { repositoryId?: string }).repositoryId,
+        repositoryBranch: (pending as { repositoryBranch?: string }).repositoryBranch,
       });
 
 
@@ -341,14 +393,9 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
 
       if (auth) {
         try {
-          const fetched = await fetchActiveRepository(auth.accessToken);
+          const fetched = await resolveActiveRepository(auth.accessToken);
           if (fetched) {
-            repo = {
-              id: fetched.id,
-              owner: fetched.owner,
-              name: fetched.name,
-              defaultBranch: fetched.defaultBranch,
-            };
+            repo = fetched;
           } else {
             repo = null;
             await chrome.storage.local.remove("repository");
