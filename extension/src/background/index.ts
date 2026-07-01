@@ -7,8 +7,16 @@ import {
   storage,
   type QueuedSubmission,
 } from "../shared/storage";
+import { AuthManager } from "../shared/authManager";
+import {
+  SubmissionStateManager,
+  computeSubmissionFingerprint,
+  type SubmissionFingerprint,
+} from "../shared/submissionStateManager";
+
 
 const EXTENSION_VERSION = "1.0.0";
+
 
 async function notify(title: string, message: string, requireInteraction = false): Promise<void> {
   const settings = await storage.getSettings();
@@ -23,6 +31,10 @@ async function notify(title: string, message: string, requireInteraction = false
   });
 }
 
+const authManager = new AuthManager();
+const stateManager = new SubmissionStateManager({ logEnabled: true });
+
+
 async function fetchActiveRepository(token: string) {
   const repo = await apiRequest<{
     id: string;
@@ -30,6 +42,7 @@ async function fetchActiveRepository(token: string) {
     name: string;
     defaultBranch: string;
   } | null>("/repositories/active", {}, token);
+
 
   if (repo) {
     await storage.setRepository({
@@ -54,7 +67,10 @@ async function fetchSettings(token: string) {
   });
 }
 
-async function syncSubmission(submission: Submission): Promise<SyncResultPayload> {
+async function syncSubmission(
+  submission: Submission,
+  options?: { commitMessage?: string },
+): Promise<SyncResultPayload> {
   const auth = await storage.getAuth();
   if (!auth) {
     return { success: false, resultType: "Unauthorized", errorMessage: "Not logged in" };
@@ -91,6 +107,7 @@ async function syncSubmission(submission: Submission): Promise<SyncResultPayload
     tags: submission.tags,
     repositoryId: repo.id,
     repositoryBranch: repo.defaultBranch,
+    commitMessage: options?.commitMessage ?? undefined,
     extensionVersion: EXTENSION_VERSION,
     clientVersion: EXTENSION_VERSION,
   };
@@ -126,28 +143,84 @@ async function syncSubmission(submission: Submission): Promise<SyncResultPayload
 }
 
 async function handleSubmissionDetected(submission: Submission): Promise<void> {
+  const fingerprint: SubmissionFingerprint = computeSubmissionFingerprint(submission);
+
+  const started = stateManager.beginForNewSubmission({
+    fingerprint,
+    submission,
+    detectedAt: Date.now(),
+  });
+  if (started.ignored) {
+    console.info(
+      `[LeetSync][StateMachine] Ignored SUBMISSION_DETECTED (fp=${fingerprint}) reason=${started.reason}`,
+    );
+    return;
+  }
+
   const auth = await storage.getAuth();
   if (!auth) {
     await notify("LeetSync", "Please log in via the dashboard to sync submissions.");
+    stateManager.syncFailed();
     return;
   }
 
   await fetchSettings(auth.accessToken);
   const settings = await storage.getSettings();
 
+  // Attach repository info for popup immediately.
+  let repo = await storage.getRepository();
+  if (!repo) {
+    const fetched = await fetchActiveRepository(auth.accessToken);
+    if (!fetched) {
+      await notify("LeetSync", "No repository configured", true);
+      stateManager.syncFailed();
+      return;
+    }
+    repo = {
+      id: fetched.id,
+      owner: fetched.owner,
+      name: fetched.name,
+      defaultBranch: fetched.defaultBranch,
+    };
+  }
+
+  const defaultCommitMessage = `LeetSync: ${submission.title} (${submission.difficulty})`;
+
   if (settings.syncMode === SYNC_MODE.ASK_BEFORE_COMMIT) {
-    await chrome.storage.local.set({ pendingSubmission: submission });
+    stateManager.pendingCommit();
+
+    await chrome.storage.local.set({
+      pendingSubmission: {
+        ...submission,
+        repository: { owner: repo.owner, name: repo.name, defaultBranch: repo.defaultBranch },
+        repositoryId: repo.id,
+        repositoryBranch: repo.defaultBranch,
+        commitMessage: defaultCommitMessage,
+        // Debug-only id so we can verify we never overwrite pendingSubmission for a duplicate fingerprint.
+        submissionId: fingerprint,
+      },
+    });
+
+    // Show exactly ONE notification for this fingerprint.
     await notify(
       "Accepted Submission Detected",
       `${submission.title} — open LeetSync popup to commit`,
       true,
     );
+    stateManager.popupReady();
     return;
   }
 
+  stateManager.syncRequestSent();
   const result = await syncSubmission(submission);
+  if (result.success) {
+    stateManager.syncSuccess();
+  } else {
+    stateManager.syncFailed();
+  }
   await handleSyncResult(result, submission.title);
 }
+
 
 async function handleSyncResult(result: SyncResultPayload, title: string): Promise<void> {
   if (result.success) {
@@ -160,6 +233,14 @@ async function handleSyncResult(result: SyncResultPayload, title: string): Promi
 async function processQueue(): Promise<void> {
   const auth = await storage.getAuth();
   if (!auth) return;
+
+
+  await fetchSettings(auth.accessToken);
+  const settings = await storage.getSettings();
+  if (settings.syncMode === SYNC_MODE.ASK_BEFORE_COMMIT) {
+    // In ask-before-commit mode, retries must NOT auto-sync.
+    return;
+  }
 
   const queue = await storage.getQueue();
   if (queue.length === 0) return;
@@ -204,11 +285,50 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
       await handleSubmissionDetected(message.payload as Submission);
       return { ok: true };
 
-    case "SYNC_REQUEST":
-      await chrome.storage.local.remove("pendingSubmission");
-      const result = await syncSubmission(message.payload as Submission);
-      await handleSyncResult(result, (message.payload as Submission).title);
+    case "SYNC_REQUEST": {
+      const pending = message.payload as Submission & {
+        commitMessage?: string;
+        submissionId?: string;
+      };
+      const fp = pending.submissionId
+        ? (pending.submissionId as SubmissionFingerprint)
+        : computeSubmissionFingerprint(pending as Submission);
+
+      // Ignore if a different submission is already being processed.
+      if (
+        stateManager.getCurrentFingerprint() &&
+        stateManager.getCurrentFingerprint() !== fp
+      ) {
+        console.info(
+          `[LeetSync][StateMachine] Ignored SYNC_REQUEST (fp=${fp}) - another submission in progress`,
+        );
+        return { success: false, resultType: "Ignored", errorMessage: "Another submission in progress" };
+      }
+
+      console.info(`[LeetSync][StateMachine] Transition POPUP_READY -> COMMIT_CLICKED (fp=${fp})`);
+      stateManager.commitClicked();
+      stateManager.syncRequestSent();
+
+      console.info(`[LeetSync][StateMachine] Calling syncSubmission (fp=${fp})`);
+
+
+      // Prevent duplicate sync requests from overwriting state.
+      const result = await syncSubmission(pending as Submission, {
+        commitMessage: pending.commitMessage,
+      });
+
+
+      if (result.success) {
+        stateManager.syncSuccess();
+        await chrome.storage.local.remove("pendingSubmission");
+      } else {
+        stateManager.syncFailedRetryable();
+      }
+
+      await handleSyncResult(result, pending.title);
       return result;
+    }
+
 
     case "AUTH_RECEIVED":
       await handleAuthReceived(message.payload as AuthPayload);
@@ -216,8 +336,35 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
 
     case "GET_STATE": {
       const auth = await storage.getAuth();
-      const repo = await storage.getRepository();
-      const settings = await storage.getSettings();
+      let repo = await storage.getRepository();
+      let settings = await storage.getSettings();
+
+      if (auth) {
+        try {
+          const fetched = await fetchActiveRepository(auth.accessToken);
+          if (fetched) {
+            repo = {
+              id: fetched.id,
+              owner: fetched.owner,
+              name: fetched.name,
+              defaultBranch: fetched.defaultBranch,
+            };
+          } else {
+            repo = null;
+            await chrome.storage.local.remove("repository");
+          }
+        } catch (e) {
+          console.warn("[LeetSync] Failed to fetch active repository on GET_STATE:", e);
+        }
+
+        try {
+          await fetchSettings(auth.accessToken);
+          settings = await storage.getSettings();
+        } catch (e) {
+          console.warn("[LeetSync] Failed to fetch settings on GET_STATE:", e);
+        }
+      }
+
       const queue = await storage.getQueue();
       const pending = await chrome.storage.local.get("pendingSubmission");
       return {
@@ -233,17 +380,26 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
       await processQueue();
       return { ok: true };
 
+    case "DISMISS_PENDING":
+      await chrome.storage.local.remove("pendingSubmission");
+      stateManager.dismissPending();
+      return { ok: true };
+
     default:
       return { ok: false };
   }
 }
 
 async function handleAuthReceived(payload: AuthPayload): Promise<void> {
-  await storage.setAuth(payload);
+  // Central auth write so all contexts derive from one source of truth.
+  await authManager.setAuthState(payload);
+
+
   await fetchActiveRepository(payload.accessToken);
   await fetchSettings(payload.accessToken);
   await notify("LeetSync", "Successfully connected to your account");
 }
+
 
 chrome.alarms.create("processQueue", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {

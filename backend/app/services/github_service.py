@@ -147,7 +147,7 @@ class GitHubService:
         path: str,
         content: str,
         message: str,
-        branch: str,
+        branch: str | None = None,
         sha: str | None = None,
     ) -> dict[str, Any]:
         import base64
@@ -155,8 +155,9 @@ class GitHubService:
         payload: dict[str, Any] = {
             "message": message,
             "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
-            "branch": branch,
         }
+        if branch:
+            payload["branch"] = branch
         if sha:
             payload["sha"] = sha
         return await self._request(
@@ -174,13 +175,35 @@ class GitHubService:
         branch: str,
     ) -> dict[str, Any] | None:
         try:
+            logger.debug(
+                "GitHub latest-commit request",
+                extra={
+                    "method": "GET",
+                    "endpoint": f"/repos/{owner}/{repo}/commits/{branch}",
+                    "branch": branch,
+                    "owner": owner,
+                    "repo": repo,
+                    "requestBody": None,
+                },
+            )
             return await self._request(
                 "GET",
                 f"/repos/{owner}/{repo}/commits/{branch}",
                 access_token,
             )
         except GitHubError as exc:
-            if exc.status_code == 404:
+            # Empty repositories often respond with 409 for "commits on branch" endpoints.
+            if exc.status_code in (404, 409):
+                logger.debug(
+                    "GitHub latest-commit treated as empty repository",
+                    extra={
+                        "status": exc.status_code,
+                        "endpoint": f"/repos/{owner}/{repo}/commits/{branch}",
+                        "branch": branch,
+                        "owner": owner,
+                        "repo": repo,
+                    },
+                )
                 return None
             raise
 
@@ -233,17 +256,40 @@ class GitHubService:
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
+
+        logger.debug(
+            "GitHub API request",
+            extra={
+                "method": method,
+                "url": url,
+                "path": path,
+                "payload": json,
+                "params": params,
+            },
+        )
+
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.request(method, url, headers=headers, params=params, json=json)
 
+        response_text = response.text
+        logger.debug(
+            "GitHub API response",
+            extra={
+                "method": method,
+                "url": url,
+                "status": response.status_code,
+                "responseBody": response_text[:2000],
+            },
+        )
+
         if response.status_code == 401:
             raise UnauthorizedError("GitHub token is invalid or expired")
-        if response.status_code == 403 and "rate limit" in response.text.lower():
+        if response.status_code == 403 and "rate limit" in response_text.lower():
             raise GitHubError("GitHub rate limit exceeded", 429)
         if response.status_code >= 400:
             logger.error(
                 "GitHub API error",
-                extra={"status": response.status_code, "path": path, "body": response.text[:200]},
+                extra={"status": response.status_code, "path": path, "body": response_text[:2000]},
             )
             raise GitHubError(f"GitHub API request failed: {response.status_code}", response.status_code)
 

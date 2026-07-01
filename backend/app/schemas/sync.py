@@ -8,7 +8,7 @@ from app.models import Difficulty, SyncStatus
 
 
 class SyncRequest(BaseModel):
-    problem_number: int = Field(alias="problemNumber", ge=1)
+    problem_number: int = Field(alias="problemNumber", default=0)
     title: str = Field(min_length=1, max_length=512)
     difficulty: Difficulty
     language: str = Field(min_length=1, max_length=64)
@@ -18,6 +18,10 @@ class SyncRequest(BaseModel):
     url: str = Field(min_length=1, max_length=1024)
     source_code: str = Field(alias="sourceCode", min_length=1)
     tags: list[str] = Field(default_factory=list)
+
+    # Allows popup "editable commit message" in ASK_BEFORE_COMMIT mode.
+    commit_message: str | None = Field(default=None, alias="commitMessage", max_length=256)
+
     repository_id: str = Field(alias="repositoryId")
     repository_branch: str = Field(alias="repositoryBranch", default="main")
     extension_version: str | None = Field(default=None, alias="extensionVersion")

@@ -34,6 +34,10 @@ export class SubmissionDetector {
   }
 
   private checkForAccepted(): void {
+    if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id) {
+      this.stop();
+      return;
+    }
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     this.debounceTimer = setTimeout(() => {
       const now = Date.now();
@@ -87,7 +91,7 @@ export function extractSubmission(): Submission | null {
       language,
       runtime,
       memory,
-      submissionTime: new Date().toISOString(),
+      submissionTime: extractSubmissionTime(),
       url: `https://leetcode.com/problems/${slug}/`,
       sourceCode,
       tags,
@@ -95,6 +99,21 @@ export function extractSubmission(): Submission | null {
   } catch {
     return null;
   }
+}
+
+function extractSubmissionTime(): string {
+  const text = document.body.innerText;
+  const isoMatch = text.match(
+    /\b(20\d{2}-\d{2}-\d{2}T[\d:.]+Z?)\b/,
+  );
+  if (isoMatch) return isoMatch[1];
+
+  const dateMatch = text.match(
+    /Submitted[^\n]*?(\w{3}\s+\d{1,2},?\s+\d{4}|\d{1,2}\/\d{1,2}\/\d{4})/i,
+  );
+  if (dateMatch) return dateMatch[1];
+
+  return new Date().toISOString();
 }
 
 function normalizeDifficulty(text: string): "Easy" | "Medium" | "Hard" {
@@ -181,7 +200,23 @@ function extractTags(): string[] {
 }
 
 export function sendToBackground(message: ExtensionMessage): void {
-  chrome.runtime.sendMessage(message).catch(() => {
-    /* background may be inactive */
-  });
+  try {
+    if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id) {
+      console.warn("[LeetSync] Extension context is invalidated. Please refresh the page.");
+      return;
+    }
+    chrome.runtime.sendMessage(message).catch((err) => {
+      if (err && err.message && err.message.includes("Extension context invalidated")) {
+        console.warn("[LeetSync] Extension context is invalidated. Please refresh the page.");
+      } else {
+        console.error("[LeetSync] Error sending message to background:", err);
+      }
+    });
+  } catch (err: any) {
+    if (err && err.message && err.message.includes("Extension context invalidated")) {
+      console.warn("[LeetSync] Extension context is invalidated. Please refresh the page.");
+    } else {
+      console.error("[LeetSync] Failed to send message to background:", err);
+    }
+  }
 }

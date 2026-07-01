@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Repository
@@ -21,6 +22,29 @@ class RepositoryRepository:
             select(Repository).where(Repository.user_id == user_id, Repository.is_active.is_(True))
         )
         return result.scalar_one_or_none()
+
+    async def get_by_user_owner_name(
+        self, user_id: str, owner: str, name: str
+    ) -> Repository | None:
+        result = await self._session.execute(
+            select(Repository).where(
+                Repository.user_id == user_id,
+                Repository.repository_owner == owner,
+                Repository.repository_name == name,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def create_or_get(self, repository: Repository) -> tuple[Repository, bool]:
+        existing = await self.get_by_user_owner_name(
+            repository.user_id,
+            repository.repository_owner,
+            repository.repository_name,
+        )
+        if existing:
+            return existing, False
+        await self.create(repository)
+        return repository, True
 
     async def list_for_user(self, user_id: str) -> list[Repository]:
         result = await self._session.execute(

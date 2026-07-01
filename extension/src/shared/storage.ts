@@ -46,8 +46,19 @@ export const storage = {
   },
 
   async clearAuth(): Promise<void> {
-    await chrome.storage.local.remove(["accessToken", "refreshToken", "loggedIn", "repository"]);
+    // Clear all auth-related state so UI + background cannot get stuck on stale "Connected".
+    await chrome.storage.local.remove([
+      "accessToken",
+      "refreshToken",
+      "loggedIn",
+      "repository",
+      "pendingSubmission",
+      "pendingQueue",
+      "repository",
+    ]);
   },
+
+
 
   async getRepository(): Promise<StoredRepository | null> {
     const result = await chrome.storage.local.get("repository");
@@ -106,6 +117,46 @@ export async function apiRequest<T>(
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  
+  if (response.status === 401 && path !== "/auth/refresh") {
+    // Attempt token refresh if unauthorized
+    const auth = await storage.getAuth();
+    if (auth && auth.refreshToken) {
+      try {
+        const refreshResponse = await fetch(`${API_BASE}/auth/refresh`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ refreshToken: auth.refreshToken }),
+        });
+        if (refreshResponse.ok) {
+          const refreshed = await refreshResponse.json();
+          const newAccess = refreshed.accessToken ?? refreshed.access_token;
+          const newRefresh = refreshed.refreshToken ?? refreshed.refresh_token;
+          if (newAccess && newRefresh) {
+            await storage.setAuth({ accessToken: newAccess, refreshToken: newRefresh });
+            
+            // Retry the original request with the new token
+            headers.Authorization = `Bearer ${newAccess}`;
+            const retryResponse = await fetch(`${API_BASE}${path}`, { ...options, headers });
+            if (!retryResponse.ok) {
+              const body = await retryResponse.json().catch(() => ({}));
+              throw new Error(body.message ?? `API error ${retryResponse.status}`);
+            }
+            if (retryResponse.status === 204) return undefined as T;
+            return retryResponse.json() as Promise<T>;
+          }
+        }
+      } catch (err) {
+        console.warn("[LeetSync] Token refresh failed:", err);
+      }
+    }
+    // If refresh failed or was not possible, clear auth and throw original error
+    await storage.clearAuth();
+    throw new Error("Session expired. Please log in again.");
+  }
+
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new Error(body.message ?? `API error ${response.status}`);

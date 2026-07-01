@@ -7,7 +7,10 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.exceptions import ForbiddenError, NotFoundError, SyncError, ValidationError
+from app.logging_config import get_logger
 from app.models import Notification, NotificationType, Repository, SyncHistory, SyncStatus
+
+logger = get_logger(__name__)
 from app.repositories.notification_repository import NotificationRepository
 from app.repositories.repository_repository import RepositoryRepository
 from app.repositories.retry_queue_repository import RetryQueueRepository
@@ -47,6 +50,44 @@ class SyncService:
 
     async def sync_submission(self, user_id: str, request: SyncRequest) -> SyncResponse:
         start = time.perf_counter()
+
+        if request.problem_number == 0:
+            import re
+            import httpx
+
+            slug_match = re.search(r"/problems/([^/]+)", request.url)
+            if slug_match:
+                slug = slug_match.group(1)
+                try:
+                    query = """
+                    query questionTitle($titleSlug: String!) {
+                      question(titleSlug: $titleSlug) {
+                        questionId
+                      }
+                    }
+                    """
+                    headers = {
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                        "Referer": "https://leetcode.com/"
+                    }
+                    async with httpx.AsyncClient(timeout=5.0) as client:
+                        resp = await client.post(
+                            "https://leetcode.com/graphql",
+                            json={"query": query, "variables": {"titleSlug": slug}},
+                            headers=headers,
+                        )
+                        if resp.status_code == 200:
+                            q_data = resp.json().get("data", {}).get("question", {})
+                            if q_data:
+                                q_id = q_data.get("questionId")
+                                if q_id:
+                                    request.problem_number = int(q_id)
+                except Exception as e:
+                    logger.warning("Failed to resolve LeetCode problem number for slug %s: %s", slug, e)
+
+        if request.problem_number <= 0:
+            raise ValidationError("Problem number must be greater than or equal to 1")
+
         repository = await self._repos.get_by_id(request.repository_id)
         if not repository or repository.user_id != user_id:
             raise ForbiddenError("Repository not found or access denied")
@@ -129,13 +170,24 @@ class SyncService:
             request.difficulty.value,
         )
 
-        existing = await self._github.get_file(
+        # Check if the repository has any commits (is empty)
+        latest_commit = await self._github.get_latest_commit(
             access_token,
             repository.repository_owner,
             repository.repository_name,
-            solution_path,
             branch,
         )
+        is_empty_repo = latest_commit is None
+
+        existing = None
+        if not is_empty_repo:
+            existing = await self._github.get_file(
+                access_token,
+                repository.repository_owner,
+                repository.repository_name,
+                solution_path,
+                branch,
+            )
 
         new_hash = hash_content(request.source_code)
         if existing:
@@ -157,9 +209,14 @@ class SyncService:
             result_type = self.RESULT_SUCCESS
             solution_sha = None
 
-        commit_message = f"LeetSync: {request.title} ({request.difficulty.value})"
+        commit_message = (
+            request.commit_message
+            if request.commit_message
+            else f"LeetSync: {request.title} ({request.difficulty.value})"
+        )
         record.commit_message = commit_message
 
+        # Commit solution file
         solution_result = await self._github.put_file(
             access_token,
             repository.repository_owner,
@@ -167,28 +224,57 @@ class SyncService:
             solution_path,
             request.source_code,
             commit_message,
-            branch,
+            branch=None if is_empty_repo else branch,
             sha=solution_sha,
         )
 
+        # Generate README
         readme = self._readme.generate(request)
-        readme_existing = await self._github.get_file(
-            access_token,
-            repository.repository_owner,
-            repository.repository_name,
-            readme_path,
-            branch,
-        )
-        await self._github.put_file(
-            access_token,
-            repository.repository_owner,
-            repository.repository_name,
-            readme_path,
-            readme,
-            commit_message,
-            branch,
-            sha=readme_existing["sha"] if readme_existing else None,
-        )
+
+        # We need to write the README file.
+        # Since the first commit succeeded, the branch now exists.
+        # However, because sequential commits in rapid succession can hit race conditions
+        # (e.g. 409 Conflict due to eventual consistency of the branch HEAD ref update),
+        # we wrap the README commit in a retry loop.
+        import asyncio
+        from app.exceptions import GitHubError
+
+        max_attempts = 3
+        delay = 1.0
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                # Fetch existing README to get its SHA (if any)
+                readme_existing = await self._github.get_file(
+                    access_token,
+                    repository.repository_owner,
+                    repository.repository_name,
+                    readme_path,
+                    branch,
+                )
+
+                await self._github.put_file(
+                    access_token,
+                    repository.repository_owner,
+                    repository.repository_name,
+                    readme_path,
+                    readme,
+                    commit_message,
+                    branch,
+                    sha=readme_existing["sha"] if readme_existing else None,
+                )
+                break
+            except GitHubError as exc:
+                if exc.status_code == 409 and attempt < max_attempts:
+                    logger.warning(
+                        "Conflict (409) detected when committing README. Attempt %d/%d. Retrying in %f seconds...",
+                        attempt,
+                        max_attempts,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                else:
+                    raise
 
         commit_sha = solution_result.get("commit", {}).get("sha")
         commit_url = f"https://github.com/{repository.repository_owner}/{repository.repository_name}/commit/{commit_sha}"

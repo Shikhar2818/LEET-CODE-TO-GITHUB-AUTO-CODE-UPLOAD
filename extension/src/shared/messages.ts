@@ -6,6 +6,7 @@ export type ExtensionMessageType =
   | "SYNC_RESULT"
   | "AUTH_RECEIVED"
   | "QUEUE_RETRY"
+  | "DISMISS_PENDING"
   | "GET_STATE";
 
 export interface ExtensionMessage<T = unknown> {
